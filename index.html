@@ -1395,13 +1395,15 @@ function loadTesseract() {
   });
   return _tessP;
 }
-function prepImage(file) {
+function prepImage(file, rect) {
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(file), img = new Image();
     img.onload = () => {
-      const MAX = 2000, k = Math.min(1, MAX / Math.max(img.width, img.height));
-      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-      const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
+      const R = rect || { x: 0, y: 0, w: 1, h: 1 };
+      const sx = Math.round(R.x * img.width), sy = Math.round(R.y * img.height), sw = Math.max(20, Math.round(R.w * img.width)), sh = Math.max(20, Math.round(R.h * img.height));
+      let k = 1; if (sw < 1000) k = Math.min(3, 1000 / sw); if (sh * k > 4200) k = 4200 / sh; if (sw * k > 2400) k = 2400 / sw;
+      const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
       try {
         const d = x.getImageData(0, 0, c.width, c.height), a = d.data; let mn = 255, mx = 0;
         for (let i = 0; i < a.length; i += 4) { const g = (a[i] * 0.3 + a[i + 1] * 0.59 + a[i + 2] * 0.11) | 0; a[i] = a[i + 1] = a[i + 2] = g; if (g < mn) mn = g; if (g > mx) mx = g; }
@@ -1422,30 +1424,45 @@ function cleanOcrLines(items) {
     let t = String(it.t || '').replace(/[٠-٩0-9۰-۹]+\s*[.)\-–:،]?/g, ' ').replace(/[^\u0600-\u06FFa-zA-Z\s]/g, ' ').replace(/\s+/g, ' ').trim();
     if (t.replace(/\s/g, '').length < 3) return;
     const w = t.split(' '), single = w.filter(x => x.length < 2).length, avg = t.replace(/\s/g, '').length / w.length;
-    if (it.c < 60 || w.length > 5 || single > 1 || avg < 2.6) { _ocrDropped++; return; }
+    if (it.c < 40 || w.length > 5 || single > 1 || avg < 2.6) { _ocrDropped++; return; }
     const k = norm(t); if (seen.has(k)) return; seen.add(k); out.push(t);
   });
   return out;
 }
-async function ocrFile(file, setMsg) {
-  setMsg('جارٍ تجهيز الصورة…'); const blob = await prepImage(file);
+async function ocrFile(file, setMsg, rect) {
+  setMsg('جارٍ تجهيز الصورة…'); const blob = await prepImage(file, rect);
   setMsg('جارٍ تحميل محرك القراءة (أول مرة فقط، قد يستغرق دقيقة)…'); const T = await loadTesseract();
   const worker = await T.createWorker('ara', 1, { langPath: 'https://tessdata.projectnaptha.com/4.0.0_best', logger: m => { if (m.status === 'recognizing text') setMsg('جارٍ قراءة الأسماء… ' + Math.round((m.progress || 0) * 100) + '%'); } });
   try {
-    await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+    await worker.setParameters({ tessedit_pageseg_mode: '4', preserve_interword_spaces: '1' });
     const r = await worker.recognize(blob); const d = r.data || {};
     const src = (d.lines && d.lines.length) ? d.lines.map(l => ({ t: l.text, c: l.confidence })) : String(d.text || '').split(/\r?\n/).map(t => ({ t, c: 100 }));
     return cleanOcrLines(src);
   } finally { try { await worker.terminate(); } catch (e) {} }
 }
 function ocrModal(title, file, onText) {
-  const w = document.createElement('div');
-  w.innerHTML = '<div id="ocrMsg" class="helper-text" style="font-weight:700;margin:0 0 8px">…</div><div id="ocrBody"></div>';
-  openModal(title, w); const msg = w.querySelector('#ocrMsg'), body = w.querySelector('#ocrBody');
-  ocrFile(file, t => { msg.textContent = t; }).then(lines => {
-    if (!lines.length) { msg.textContent = 'لم أتمكن من قراءة أسماء واضحة' + (_ocrDropped ? ' (تجاهلت ' + _ocrDropped + ' سطراً غير واضح)' : '') + '. صوّر قائمة مطبوعة، مستقيمة، بإضاءة جيدة، وقرّب الكاميرا.'; msg.style.color = 'var(--absent)'; return; }
-    msg.textContent = 'تمت القراءة (' + lines.length + ' اسم' + (_ocrDropped ? '، وتجاهلت ' + _ocrDropped + ' سطراً غير واضح' : '') + '). راجع وصحّح قبل الاعتماد.'; onText(lines, body, w);
-  }).catch(e => { msg.style.color = 'var(--absent)'; msg.textContent = (e && e.message === 'offline') ? 'تعذر تحميل محرك القراءة. تأكد من الإنترنت ثم أعد المحاولة.' : 'تعذر قراءة الصورة. جرّب صورة أخرى.'; });
+  const w = document.createElement('div'); const url = URL.createObjectURL(file);
+  w.innerHTML = '<div id="ocrMsg" class="helper-text" style="font-weight:700;margin:0 0 8px">حدّد بإصبعك على الصورة <b>عمود الأسماء فقط</b> (اسحب مستطيلاً حوله)، ثم اضغط «قراءة المحدد». تحديد العمود يرفع الدقة كثيراً.</div>' +
+    '<div id="ocrCropWrap" style="position:relative;touch-action:none;user-select:none;max-height:56vh;overflow:auto;border:1px solid #ccc;border-radius:8px"><img id="ocrImg" src="' + url + '" style="width:100%;display:block" draggable="false" /><div id="ocrSel" style="position:absolute;border:3px solid #c9a227;background:rgba(201,162,39,.18);display:none;pointer-events:none"></div></div>' +
+    '<div class="row" id="ocrCropBtns" style="margin-top:8px;justify-content:flex-end"><button type="button" class="btn btn-outline" id="ocrCancel0">إلغاء</button><button type="button" class="btn btn-soft" id="ocrFull">قراءة الصورة كاملة</button><button type="button" class="btn btn-primary" id="ocrGo" disabled>قراءة المحدد</button></div><div id="ocrBody"></div>';
+  openModal(title, w); const msg = w.querySelector('#ocrMsg'), body = w.querySelector('#ocrBody'), wrap = w.querySelector('#ocrCropWrap'), img = w.querySelector('#ocrImg'), sel = w.querySelector('#ocrSel'), go = w.querySelector('#ocrGo');
+  let rect = null, start = null;
+  const pt = e => { const r = img.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
+  const draw = () => { if (!rect) return; sel.style.display = 'block'; sel.style.left = rect.x * 100 + '%'; sel.style.top = rect.y * 100 + '%'; sel.style.width = rect.w * 100 + '%'; sel.style.height = rect.h * 100 + '%'; };
+  wrap.addEventListener('pointerdown', e => { e.preventDefault(); start = pt(e); rect = { x: start.x, y: start.y, w: 0, h: 0 }; wrap.setPointerCapture(e.pointerId); draw(); });
+  wrap.addEventListener('pointermove', e => { if (!start) return; const q = pt(e); rect = { x: Math.min(start.x, q.x), y: Math.min(start.y, q.y), w: Math.abs(q.x - start.x), h: Math.abs(q.y - start.y) }; draw(); go.disabled = !(rect.w > 0.05 && rect.h > 0.05); });
+  wrap.addEventListener('pointerup', () => { start = null; });
+  w.querySelector('#ocrCancel0').addEventListener('click', () => { URL.revokeObjectURL(url); closeModal(); });
+  const run = (R) => {
+    w.querySelector('#ocrCropBtns').remove(); wrap.remove(); msg.style.color = '';
+    ocrFile(file, t => { msg.textContent = t; }, R).then(lines => {
+      URL.revokeObjectURL(url);
+      if (!lines.length) { msg.textContent = 'لم أتمكن من قراءة أسماء واضحة' + (_ocrDropped ? ' (تجاهلت ' + _ocrDropped + ' سطراً غير واضح)' : '') + '. حدّد عمود الأسماء فقط وقرّب الصورة، أو استخدم رفع ملف/لصق.'; msg.style.color = 'var(--absent)'; return; }
+      msg.textContent = 'تمت القراءة (' + lines.length + ' اسم' + (_ocrDropped ? '، وتجاهلت ' + _ocrDropped + ' سطراً غير واضح' : '') + '). راجع وصحّح الأخطاء قبل الاعتماد.'; onText(lines, body, w);
+    }).catch(e => { msg.style.color = 'var(--absent)'; msg.textContent = (e && e.message === 'offline') ? 'تعذر تحميل محرك القراءة. تأكد من الإنترنت ثم أعد المحاولة.' : 'تعذر قراءة الصورة. جرّب صورة أخرى.'; });
+  };
+  go.addEventListener('click', () => { if (rect && rect.w > 0.05 && rect.h > 0.05) run(rect); });
+  w.querySelector('#ocrFull').addEventListener('click', () => run(null));
 }
 ['staffCamInput', 'staffGalleryInput'].forEach(id => $(id).addEventListener('change', function () {
   const f = this.files[0]; this.value = ''; if (!f) return;
