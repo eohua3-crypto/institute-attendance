@@ -116,6 +116,8 @@ textarea{resize:vertical;min-height:92px}
 .staff-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:10px}
 @media(max-width:420px){.staff-list{grid-template-columns:1fr}}
 .staff-item{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px;border-right:5px solid var(--border)}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;flex:none;vertical-align:middle;margin-left:6px;box-shadow:0 0 0 3px rgba(0,0,0,.06)}.d-g{background:#16a34a}.d-r{background:#dc2626}.d-y{background:#f59e0b}.d-b{background:#3b82f6}.d-n{background:#cbd5e1}
+.tgbtn{border:0;border-radius:10px;padding:8px 14px;font-weight:800;font-family:inherit;font-size:.9rem;cursor:pointer;color:#fff;background:#16a34a;min-width:96px}.tgbtn.is-abs{background:#dc2626}.tgbtn.is-none{background:#64748b}
 .staff-item.status-present{border-right-color:var(--present)}.staff-item.status-late{border-right-color:var(--late)}
 .staff-item.status-excused{border-right-color:var(--excused)}.staff-item.status-absent{border-right-color:var(--absent)}
 .staff-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -377,6 +379,7 @@ body>*:not(#printSheetArea){display:none!important}
 <input type="text" id="staffManageSearch" placeholder="بحث..." style="max-width:210px" autocomplete="off" />
 </div>
 <div class="row" style="margin-bottom:8px"><button type="button" class="btn btn-danger-soft btn-sm" id="btnClearStaff">🗑️ حذف جميع الكادر</button> <button type="button" class="btn btn-sm" id="btnDedupStaff">🧹 حذف الأسماء المكررة</button></div>
+<div class="row" style="margin-bottom:8px;align-items:center;gap:8px"><label for="priorTotal" class="field-label" style="margin:0">إجمالي أيام الفترة السابقة:</label><input type="number" inputmode="numeric" min="0" id="priorTotal" style="width:90px;text-align:center" placeholder="مثلاً 20" /><small style="color:var(--text-muted)">ثم اكتب لكل شخص عدد أيام حضوره في خانته أدناه</small></div>
 <div id="staffManageList"></div>
 </div>
 </section>
@@ -981,7 +984,8 @@ renderChips(d);
 function cardHTML(s, idx, d) {
 const r = getRec(d, s.id);
 const sb = ['present', 'absent', 'late', 'excused'].map(k => '<button type="button" class="sbtn' + (r.status === k ? ' on-' + k : '') + '" data-act="st" data-val="' + k + '" aria-pressed="' + (r.status === k) + '">' + STATUS_LABEL[k] + '</button>').join('');
-return '<div class="staff-head"><button type="button" class="staff-name" data-act="profile">' + (idx + 1) + '. ' + esc(s.name) + '</button>' + (s.role ? '<span class="role-tag">' + esc(s.role) + '</span>' : '') + '</div>' +
+const tg = r.status === 'present' || r.status === 'late' ? '<button type="button" class="tgbtn" data-act="tg">✓ حاضر</button>' : r.status === 'absent' ? '<button type="button" class="tgbtn is-abs" data-act="tg">✗ غائب</button>' : r.status === 'excused' ? '<button type="button" class="tgbtn is-none" data-act="tg">بعذر</button>' : '<button type="button" class="tgbtn is-none" data-act="tg">تسجيل</button>';
+return '<div class="staff-head" style="display:flex;align-items:center;gap:6px"><span class="dot ' + dotCls(r.status) + '"></span><button type="button" class="staff-name" data-act="profile" style="flex:1;text-align:right">' + (idx + 1) + '. ' + esc(s.name) + '</button>' + (s.role ? '<span class="role-tag">' + esc(s.role) + '</span>' : '') + tg + '</div>' +
 (r.note ? '<div class="note-preview">📝 ' + esc(r.note) + '</div>' : '') + '<div class="st-grid">' + sb + '</div>' +
 '<div class="pt-row"><button type="button" class="pbtn' + (r.mubahatha ? ' on-mub' : '') + '" data-act="mub">' + (r.mubahatha ? 'مباحثة ✓' : '+ مباحثة') + '</button>' +
 '<button type="button" class="pbtn' + (r.report ? ' on-rep' : '') + '" data-act="rep">' + (r.report ? 'تقرير ✓' : '+ تقرير') + '</button>' +
@@ -992,6 +996,9 @@ const d = curDate(); const el = $('attendanceListContainer').querySelector('[dat
 const s = state.staff.find(x => x.id === id); const idx = Number(el.dataset.idx);
 el.className = 'staff-item' + (getRec(d, id).status ? ' status-' + getRec(d, id).status : ''); el.innerHTML = cardHTML(s, idx, d);
 }
+function priorTotal() { const t = Number(state.settings && state.settings.priorTotal); return t > 0 ? t : 0; }
+function priorTxt(s) { if (s.prior == null) return '—'; const t = priorTotal(); return t ? s.prior + ' من ' + t : String(s.prior); }
+function dotCls(st) { return st === 'present' ? 'd-g' : st === 'absent' ? 'd-r' : st === 'late' ? 'd-y' : st === 'excused' ? 'd-b' : 'd-n'; }
 function statusBadge(st) { return st ? '<span class="badge b-' + st + '">' + STATUS_LABEL[st] + '</span>' : '<span class="badge b-empty">غير محدد</span>'; }
 function renderAttendance() {
 const d = curDate(); const isLec = isLectureDay(d);
@@ -1009,7 +1016,7 @@ const list = filteredStaff(d);
 if (!list.length) { c.innerHTML = '<div class="empty-state"><h3>لا توجد نتائج مطابقة</h3></div>'; return; }
 if (attViewMode === 'table') {
 c.innerHTML = '<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>الحضور</th><th>المباحثة</th><th>التقرير</th><th>ملاحظة</th></tr></thead><tbody>' +
-list.map((s, i) => { const r = getRec(d, s.id); return '<tr class="clickable-row" data-id="' + s.id + '" data-act="profile"><td>' + (i + 1) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.role || '—') + '</td><td>' + statusBadge(r.status) + '</td><td>' + (r.mubahatha ? '<span class="badge b-mub">✓</span>' : '—') + '</td><td>' + (r.report ? '<span class="badge b-rep">✓</span>' : '—') + '</td><td>' + esc(r.note || '—') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+list.map((s, i) => { const r = getRec(d, s.id); return '<tr class="clickable-row" data-id="' + s.id + '" data-act="profile"><td>' + (i + 1) + '</td><td><span class="dot ' + dotCls(r.status) + '"></span><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.role || '—') + '</td><td>' + statusBadge(r.status) + '</td><td>' + (r.mubahatha ? '<span class="badge b-mub">✓</span>' : '—') + '</td><td>' + (r.report ? '<span class="badge b-rep">✓</span>' : '—') + '</td><td>' + esc(r.note || '—') + '</td></tr>'; }).join('') + '</tbody></table></div>';
 return;
 }
 c.innerHTML = '<div class="staff-list">' + list.map((s, i) => '<div class="staff-item' + (getRec(d, s.id).status ? ' status-' + getRec(d, s.id).status : '') + '" data-id="' + s.id + '" data-idx="' + i + '">' + cardHTML(s, i, d) + '</div>').join('') + '</div>';
@@ -1019,6 +1026,7 @@ $('attendanceListContainer').addEventListener('click', e => {
 const b = e.target.closest('[data-act]'); if (!b) return; const host = b.closest('[data-id]'); if (!host) return; const id = host.dataset.id; const d = curDate();
 switch (b.dataset.act) {
 case 'st': setStatus(d, id, b.dataset.val); break;
+case 'tg': { const cur = getRec(d, id).status; setStatus(d, id, cur === 'present' ? 'absent' : 'present'); break; }
 case 'mub': togglePoint(d, id, 'mubahatha'); break;
 case 'rep': togglePoint(d, id, 'report'); break;
 case 'note': openNoteModal(d, id); break;
@@ -1141,7 +1149,7 @@ if (!state.staff.length) { c.innerHTML = '<p class="helper-text" style="text-ali
 const list = state.staff.filter(s => !q || norm(s.name).includes(q) || norm(s.role).includes(q));
 if (!list.length) { c.innerHTML = '<p class="helper-text" style="text-align:center">لا توجد نتائج.</p>'; return; }
 c.innerHTML = '<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>الهاتف</th><th>حضور سابق</th><th>الحالة</th><th></th></tr></thead><tbody>' +
-list.map((s, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.role || '—') + '</td><td>' + esc(s.phone || '—') + '</td><td>' + (s.prior != null ? s.prior : '—') + '</td><td>' + (s.active !== false ? '<span class="badge b-present">نشط</span>' : '<span class="badge b-empty">موقوف</span>') + '</td><td><button type="button" class="btn btn-outline btn-sm" data-edit="' + s.id + '">تعديل</button></td></tr>').join('') + '</tbody></table></div>';
+list.map((s, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.role || '—') + '</td><td>' + esc(s.phone || '—') + '</td><td><input type="number" inputmode="numeric" min="0" class="prior-in" data-prior="' + s.id + '" value="' + (s.prior != null ? s.prior : '') + '" style="width:68px;text-align:center" />' + (priorTotal() ? ' <small>من ' + priorTotal() + '</small>' : '') + '</td><td>' + (s.active !== false ? '<span class="badge b-present">نشط</span>' : '<span class="badge b-empty">موقوف</span>') + '</td><td><button type="button" class="btn btn-outline btn-sm" data-edit="' + s.id + '">تعديل</button></td></tr>').join('') + '</tbody></table></div>';
 }
 $('staffManageList').addEventListener('click', e => { const b = e.target.closest('[data-edit]'); if (b) openEditStaffModal(b.dataset.edit); });
 function symbol(st) { return st === 'present' ? 'حاضر ✓' : st === 'absent' ? 'غائب ✗' : st === 'late' ? 'متأخر' : st === 'excused' ? 'مجاز' : '—'; }
@@ -1310,7 +1318,7 @@ if (!dates.length) { c.innerHTML = '<div class="empty-state"><h3>لا توجد �
 const rated = rows.filter(r => r.rate !== null); const avg = rated.length ? Math.round(rated.reduce((a, r) => a + r.rate, 0) / rated.length) : null;
 c.innerHTML = '<div class="card"><div class="card-title"><span>ملخص ' + esc(monthLabel(month)) + ' — ' + dates.length + ' يوم محاضرة' + (avg !== null ? ' — متوسط الالتزام ' + avg + '%' : '') + '</span></div>' +
 '<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>حاضر</th><th>غائب</th><th>متأخر</th><th>مجاز</th><th>غير مسجل</th><th>مباحثة</th><th>تقرير</th><th>الالتزام</th><th>حضور سابق</th></tr></thead><tbody>' +
-rows.map((r, i) => '<tr class="clickable-row" data-id="' + r.staff.id + '"><td>' + (i + 1) + '</td><td><strong>' + esc(r.staff.name) + '</strong></td><td>' + esc(r.staff.role || '—') + '</td><td><span class="badge b-present">' + r.present + '</span></td><td><span class="badge b-absent">' + r.absent + '</span></td><td><span class="badge b-late">' + r.late + '</span></td><td><span class="badge b-excused">' + r.excused + '</span></td><td><span class="badge b-empty">' + r.unmarked + '</span></td><td><span class="badge b-mub">' + r.mub + '</span></td><td><span class="badge b-rep">' + r.rep + '</span></td><td><strong>' + (r.rate === null ? '—' : r.rate + '%') + '</strong></td><td>' + (r.staff.prior != null ? r.staff.prior : '—') + '</td></tr>').join('') +
+rows.map((r, i) => '<tr class="clickable-row" data-id="' + r.staff.id + '"><td>' + (i + 1) + '</td><td><strong>' + esc(r.staff.name) + '</strong></td><td>' + esc(r.staff.role || '—') + '</td><td><span class="badge b-present">' + r.present + '</span></td><td><span class="badge b-absent">' + r.absent + '</span></td><td><span class="badge b-late">' + r.late + '</span></td><td><span class="badge b-excused">' + r.excused + '</span></td><td><span class="badge b-empty">' + r.unmarked + '</span></td><td><span class="badge b-mub">' + r.mub + '</span></td><td><span class="badge b-rep">' + r.rep + '</span></td><td><strong>' + (r.rate === null ? '—' : r.rate + '%') + '</strong></td><td>' + priorTxt(r.staff) + '</td></tr>').join('') +
 '</tbody></table></div><p class="helper-text">الالتزام = (حاضر + متأخر) ÷ (حاضر + متأخر + غائب). المجاز وغير المسجل لا يُحتسبان في النسبة. اضغط على أي اسم لعرض تفاصيله.</p></div>';
 }
 $('reportSummaryContainer').addEventListener('click', e => { const tr = e.target.closest('[data-id]'); if (!tr) return; const p = state.staff.find(s => s.id === tr.dataset.id); if (!p) return;
@@ -1328,7 +1336,7 @@ $('btnPrintReport').addEventListener('click', () => {
 const month = reportMonth.value || curMonth(); const { dates, rows } = computeMonthlyStats(month, reportRole.value); if (!rows.length) return showToast('لا توجد بيانات');
 doPrint('<div class="print-header"><div class="print-brand"><img src="' + LOGO + '" alt=""/><div><div class="print-kicker">المجمع العلمي للقرآن الكريم</div><h2>التقرير الشهري — ' + esc(state.schoolName || DEFAULT_NAME) + '</h2></div></div><div class="print-meta">الشهر: ' + esc(monthLabel(month)) + '<br/>أيام المحاضرات: ' + dates.length + '</div></div>' +
 '<table class="print-table"><thead><tr><th>ت</th><th>الاسم</th><th>القسم</th><th>حاضر</th><th>غائب</th><th>متأخر</th><th>مجاز</th><th>غير مسجل</th><th>مباحثة</th><th>تقرير</th><th>الالتزام</th><th>حضور سابق</th></tr></thead><tbody>' +
-rows.map((r, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(r.staff.name) + '</td><td>' + esc(r.staff.role || '—') + '</td><td>' + r.present + '</td><td>' + r.absent + '</td><td>' + r.late + '</td><td>' + r.excused + '</td><td>' + r.unmarked + '</td><td>' + r.mub + '</td><td>' + r.rep + '</td><td>' + (r.rate === null ? '—' : r.rate + '%') + '</td><td>' + (r.staff.prior != null ? r.staff.prior : '—') + '</td></tr>').join('') + '</tbody></table>', false);
+rows.map((r, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(r.staff.name) + '</td><td>' + esc(r.staff.role || '—') + '</td><td>' + r.present + '</td><td>' + r.absent + '</td><td>' + r.late + '</td><td>' + r.excused + '</td><td>' + r.unmarked + '</td><td>' + r.mub + '</td><td>' + r.rep + '</td><td>' + (r.rate === null ? '—' : r.rate + '%') + '</td><td>' + priorTxt(r.staff) + '</td></tr>').join('') + '</tbody></table>', false);
 });
 $('btnShareReport').addEventListener('click', () => {
 const month = reportMonth.value || curMonth(); const { dates, rows } = computeMonthlyStats(month, reportRole.value); if (!rows.length) return showToast('لا توجد بيانات');
@@ -1477,6 +1485,9 @@ function ocrModal(title, file, onText) {
   });
 }));
 
+$('priorTotal').value = priorTotal() || '';
+$('priorTotal').addEventListener('change', function () { const v = parseInt(normPin(this.value), 10); state.settings.priorTotal = v > 0 ? v : 0; saveState(); renderStaffManage(); });
+$('staffManageList').addEventListener('change', e => { const i = e.target.closest('[data-prior]'); if (!i) return; const p = state.staff.find(x => x.id === i.dataset.prior); if (!p) return; const v = i.value.trim(); if (v === '') delete p.prior; else { const n = parseInt(normPin(v), 10); if (isNaN(n) || n < 0) return; p.prior = n; } saveState(); showToast('حُفظ حضور ' + p.name); });
 function dedupStaff(silent) {
   const keep = {}, drop = []; state.staff.forEach(s => { const k = norm(s.name); if (!keep[k]) keep[k] = s; else { const m = keep[k]; if (m.prior == null && s.prior != null) m.prior = s.prior; if (!m.role && s.role) m.role = s.role; if (!m.phone && s.phone) m.phone = s.phone; Object.keys(state.records).forEach(d => { const r = state.records[d]; if (r && r[s.id]) { if (!r[m.id] || isEmptyRec(r[m.id])) r[m.id] = r[s.id]; delete r[s.id]; } }); drop.push(s.id); } });
   if (!drop.length) { if (!silent) showToast('لا توجد أسماء مكررة'); return 0; }
