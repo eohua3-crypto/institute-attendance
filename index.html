@@ -376,7 +376,7 @@ body>*:not(#printSheetArea){display:none!important}
 <span>قائمة الكادر (<span id="staffManageCount">0</span>)</span>
 <input type="text" id="staffManageSearch" placeholder="بحث..." style="max-width:210px" autocomplete="off" />
 </div>
-<div class="row" style="margin-bottom:8px"><button type="button" class="btn btn-danger-soft btn-sm" id="btnClearStaff">🗑️ حذف جميع الكادر</button></div>
+<div class="row" style="margin-bottom:8px"><button type="button" class="btn btn-danger-soft btn-sm" id="btnClearStaff">🗑️ حذف جميع الكادر</button> <button type="button" class="btn btn-sm" id="btnDedupStaff">🧹 حذف الأسماء المكررة</button></div>
 <div id="staffManageList"></div>
 </div>
 </section>
@@ -1091,7 +1091,7 @@ const nm = String(it.name || '').trim().replace(/\s+/g, ' '); if (!nm) return; c
 if (seen.has(k)) { const ex = state.staff.find(x => norm(x.name) === k); if (ex && it.prior != null && ex.prior !== it.prior) { ex.prior = it.prior; upd++; } else dup++; return; } seen.add(k);
 const np = { id: uid(), name: nm, role: String(it.role || '').trim(), phone: String(it.phone || '').trim(), active: true, createdAt: getTodayISO() }; if (it.prior != null) np.prior = it.prior; state.staff.push(np); added++;
 });
-if (added || upd) logActivity('استيراد ' + added + ' اسماً' + (upd ? ' وتحديث ' + upd : '')); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage();
+dedupStaff(true); if (added || upd) logActivity('استيراد ' + added + ' اسماً' + (upd ? ' وتحديث ' + upd : '')); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage();
 if (added || upd) showToast('تمت إضافة ' + added + ' اسماً' + (upd ? ' وتحديث حضور ' + upd : '') + (dup ? ' (تجاهل ' + dup + ' مكرراً)' : ''), 'تراجع', () => { state.staff = JSON.parse(_snap); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); }); else showToast('جميع الأسماء مسجلة مسبقاً');
 }
 $('staffFileImportInput').addEventListener('change', function () { const f = this.files[0]; this.value = ''; if (f) importAnyFile(f); });
@@ -1477,6 +1477,15 @@ function ocrModal(title, file, onText) {
   });
 }));
 
+function dedupStaff(silent) {
+  const keep = {}, drop = []; state.staff.forEach(s => { const k = norm(s.name); if (!keep[k]) keep[k] = s; else { const m = keep[k]; if (m.prior == null && s.prior != null) m.prior = s.prior; if (!m.role && s.role) m.role = s.role; if (!m.phone && s.phone) m.phone = s.phone; Object.keys(state.records).forEach(d => { const r = state.records[d]; if (r && r[s.id]) { if (!r[m.id] || isEmptyRec(r[m.id])) r[m.id] = r[s.id]; delete r[s.id]; } }); drop.push(s.id); } });
+  if (!drop.length) { if (!silent) showToast('لا توجد أسماء مكررة'); return 0; }
+  state.staff = state.staff.filter(s => !drop.includes(s.id)); logActivity('حذف ' + drop.length + ' اسماً مكرراً'); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); if (typeof renderAttendance === 'function') renderAttendance(); return drop.length;
+}
+$('btnDedupStaff').addEventListener('click', () => {
+  const snap = JSON.stringify({ s: state.staff, r: state.records }); const n = dedupStaff();
+  if (n) showToast('تم حذف ' + n + ' اسماً مكرراً', 'تراجع', () => { const o = JSON.parse(snap); state.staff = o.s; state.records = o.r; saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); });
+});
 $('btnClearStaff').addEventListener('click', () => {
   if (!state.staff.length) return showToast('القائمة فارغة');
   if (!confirm('سيُحذف جميع الكادر (' + state.staff.length + ') وسجلات حضورهم. هل أنت متأكد؟')) return;
