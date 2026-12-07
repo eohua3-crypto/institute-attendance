@@ -333,7 +333,7 @@ body>*:not(#printSheetArea){display:none!important}
 <div class="card">
 <div class="card-title"><span>إضافة الأسماء دفعة واحدة</span></div>
 <div class="upload-box">
-<p class="helper-text" style="margin-top:0;margin-bottom:8px">ارفع ملف أسماء (CSV أو TXT أو JSON) أو الصق القائمة نصياً. يُتجاهل المكرر تلقائياً، ولا يوجد حد أقصى للعدد.</p>
+<p class="helper-text" style="margin-top:0;margin-bottom:8px">ارفع ملف أسماء (CSV أو TXT أو JSON) أو الصق القائمة نصياً. يُتجاهل المكرر تلقائياً، ولا يوجد حد أقصى للعدد. لإدخال الحضور السابق اكتب بعد الاسم فاصلة ورقماً، مثل: ابتسام عزيز، 4</p>
 <div class="row">
 <label class="btn btn-primary" for="staffFileImportInput" style="cursor:pointer">رفع ملف الأسماء
 <input type="file" id="staffFileImportInput" accept=".csv,.txt,.json" style="display:none" />
@@ -1073,7 +1073,9 @@ t.split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(line => {
 if (line.startsWith('#')) return;
 const parts = line.split(/[،,;\t|]/).map(p => p.trim().replace(/^"|"$/g, ''));
 let name = parts[0]; if (!name || /^(الاسم|ت|name|#)$/i.test(name)) return;
+const isPrior = v => /^\d{1,3}$/.test(normPin(v || ''));
 if (/^\d+[.)\-]?$/.test(name) && parts[1]) items.push({ name: parts[1], role: parts[2] || '', phone: parts[3] || '' });
+else if (isPrior(parts[1])) items.push({ name: name.replace(/^\d+[.)\-]\s*/, ''), prior: parseInt(normPin(parts[1]), 10), role: parts[2] || '', phone: parts[3] || '' });
 else items.push({ name: name.replace(/^\d+[.)\-]\s*/, ''), role: parts[1] || '', phone: parts[2] || '' });
 });
 }
@@ -1083,14 +1085,14 @@ function addStaffBatch(raw) {
 if (!raw.trim()) return showToast('الملف أو النص فارغ');
 const _snap = JSON.stringify(state.staff);
 let items; try { items = parseStaffText(raw); } catch (e) { return showToast('تعذر قراءة الصيغة'); }
-const seen = new Set(state.staff.map(s => norm(s.name))); let added = 0, dup = 0;
+const seen = new Set(state.staff.map(s => norm(s.name))); let added = 0, dup = 0, upd = 0;
 items.forEach(it => {
 const nm = String(it.name || '').trim().replace(/\s+/g, ' '); if (!nm) return; const k = norm(nm);
-if (seen.has(k)) { dup++; return; } seen.add(k);
-state.staff.push({ id: uid(), name: nm, role: String(it.role || '').trim(), phone: String(it.phone || '').trim(), active: true, createdAt: getTodayISO() }); added++;
+if (seen.has(k)) { const ex = state.staff.find(x => norm(x.name) === k); if (ex && it.prior != null && ex.prior !== it.prior) { ex.prior = it.prior; upd++; } else dup++; return; } seen.add(k);
+const np = { id: uid(), name: nm, role: String(it.role || '').trim(), phone: String(it.phone || '').trim(), active: true, createdAt: getTodayISO() }; if (it.prior != null) np.prior = it.prior; state.staff.push(np); added++;
 });
-if (added) logActivity('استيراد ' + added + ' اسماً'); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage();
-if (added) showToast('تمت إضافة ' + added + ' اسماً' + (dup ? ' (تجاهل ' + dup + ' مكرراً)' : ''), 'تراجع', () => { state.staff = JSON.parse(_snap); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); }); else showToast('جميع الأسماء مسجلة مسبقاً');
+if (added || upd) logActivity('استيراد ' + added + ' اسماً' + (upd ? ' وتحديث ' + upd : '')); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage();
+if (added || upd) showToast('تمت إضافة ' + added + ' اسماً' + (upd ? ' وتحديث حضور ' + upd : '') + (dup ? ' (تجاهل ' + dup + ' مكرراً)' : ''), 'تراجع', () => { state.staff = JSON.parse(_snap); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); }); else showToast('جميع الأسماء مسجلة مسبقاً');
 }
 $('staffFileImportInput').addEventListener('change', async function () { const f = this.files[0]; if (!f) return; addStaffBatch(await readFileText(f)); this.value = ''; });
 $('btnToggleBulkAdd').addEventListener('click', () => $('bulkAddBox').classList.toggle('hidden'));
@@ -1109,16 +1111,17 @@ const w = document.createElement('div');
 w.innerHTML = '<label class="field-label" for="eN">الاسم</label><input type="text" id="eN" style="margin-bottom:10px" />' +
 '<label class="field-label" for="eR">القسم / الصفة</label><input type="text" id="eR" list="roleSuggestions" style="margin-bottom:10px" />' +
 '<label class="field-label" for="eP">الهاتف</label><input type="tel" id="eP" style="margin-bottom:10px" />' +
+'<label class="field-label" for="eH">حضور سابق (من الكشف الورقي)</label><input type="number" id="eH" min="0" style="margin-bottom:10px" />' +
 '<label class="weekday-item" style="margin-bottom:14px"><input type="checkbox" id="eA" /><span>نشط (يظهر في التسجيل)</span></label>' +
 '<div class="row" style="justify-content:space-between"><button type="button" class="btn btn-danger-soft btn-sm" id="eDel">حذف نهائي</button><div class="row"><button type="button" class="btn btn-outline btn-sm" id="eCx">إلغاء</button><button type="button" class="btn btn-primary btn-sm" id="eOk">حفظ</button></div></div>' +
 '<p class="helper-text">لحفظ سجله التاريخي مع إخفائه من التسجيل، أوقف «نشط» بدل الحذف.</p>';
 openModal('تعديل بيانات الكادر', w);
-w.querySelector('#eN').value = p.name; w.querySelector('#eR').value = p.role || ''; w.querySelector('#eP').value = p.phone || ''; w.querySelector('#eA').checked = p.active !== false;
+w.querySelector('#eN').value = p.name; w.querySelector('#eR').value = p.role || ''; w.querySelector('#eP').value = p.phone || ''; w.querySelector('#eH').value = p.prior != null ? p.prior : ''; w.querySelector('#eA').checked = p.active !== false;
 w.querySelector('#eCx').addEventListener('click', closeModal);
 w.querySelector('#eOk').addEventListener('click', () => {
 const n = w.querySelector('#eN').value.trim().replace(/\s+/g, ' '); if (!n) return;
 if (state.staff.some(s => s.id !== id && norm(s.name) === norm(n))) return showToast('الاسم مستخدم لشخص آخر');
-p.name = n; p.role = w.querySelector('#eR').value.trim(); p.phone = w.querySelector('#eP').value.trim(); p.active = w.querySelector('#eA').checked;
+p.name = n; p.role = w.querySelector('#eR').value.trim(); p.phone = w.querySelector('#eP').value.trim(); { const hv = w.querySelector('#eH').value.trim(); if (hv === '') delete p.prior; else p.prior = Math.max(0, parseInt(hv, 10) || 0); } p.active = w.querySelector('#eA').checked;
 logActivity('تعديل: ' + n); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); closeModal(); showToast('تم التحديث');
 });
 w.querySelector('#eDel').addEventListener('click', () => {
@@ -1137,8 +1140,8 @@ $('staffManageCount').textContent = state.staff.length;
 if (!state.staff.length) { c.innerHTML = '<p class="helper-text" style="text-align:center;padding:14px 0">لا يوجد كادر مسجل. ارفع ملفاً أو الصق القائمة أعلاه.</p>'; return; }
 const list = state.staff.filter(s => !q || norm(s.name).includes(q) || norm(s.role).includes(q));
 if (!list.length) { c.innerHTML = '<p class="helper-text" style="text-align:center">لا توجد نتائج.</p>'; return; }
-c.innerHTML = '<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>الهاتف</th><th>الحالة</th><th></th></tr></thead><tbody>' +
-list.map((s, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.role || '—') + '</td><td>' + esc(s.phone || '—') + '</td><td>' + (s.active !== false ? '<span class="badge b-present">نشط</span>' : '<span class="badge b-empty">موقوف</span>') + '</td><td><button type="button" class="btn btn-outline btn-sm" data-edit="' + s.id + '">تعديل</button></td></tr>').join('') + '</tbody></table></div>';
+c.innerHTML = '<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>الهاتف</th><th>حضور سابق</th><th>الحالة</th><th></th></tr></thead><tbody>' +
+list.map((s, i) => '<tr><td>' + (i + 1) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.role || '—') + '</td><td>' + esc(s.phone || '—') + '</td><td>' + (s.prior != null ? s.prior : '—') + '</td><td>' + (s.active !== false ? '<span class="badge b-present">نشط</span>' : '<span class="badge b-empty">موقوف</span>') + '</td><td><button type="button" class="btn btn-outline btn-sm" data-edit="' + s.id + '">تعديل</button></td></tr>').join('') + '</tbody></table></div>';
 }
 $('staffManageList').addEventListener('click', e => { const b = e.target.closest('[data-edit]'); if (b) openEditStaffModal(b.dataset.edit); });
 function symbol(st) { return st === 'present' ? 'حاضر ✓' : st === 'absent' ? 'غائب ✗' : st === 'late' ? 'متأخر' : st === 'excused' ? 'مجاز' : '—'; }
@@ -1306,8 +1309,8 @@ const { dates, rows } = computeMonthlyStats(month, reportRole.value);
 if (!dates.length) { c.innerHTML = '<div class="empty-state"><h3>لا توجد محاضرات مسجلة في ' + esc(monthLabel(month)) + '</h3><p>سجّل الحضور لتظهر الإحصائيات.</p></div>'; return; }
 const rated = rows.filter(r => r.rate !== null); const avg = rated.length ? Math.round(rated.reduce((a, r) => a + r.rate, 0) / rated.length) : null;
 c.innerHTML = '<div class="card"><div class="card-title"><span>ملخص ' + esc(monthLabel(month)) + ' — ' + dates.length + ' يوم محاضرة' + (avg !== null ? ' — متوسط الالتزام ' + avg + '%' : '') + '</span></div>' +
-'<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>حاضر</th><th>غائب</th><th>متأخر</th><th>مجاز</th><th>غير مسجل</th><th>مباحثة</th><th>تقرير</th><th>الالتزام</th></tr></thead><tbody>' +
-rows.map((r, i) => '<tr class="clickable-row" data-id="' + r.staff.id + '"><td>' + (i + 1) + '</td><td><strong>' + esc(r.staff.name) + '</strong></td><td>' + esc(r.staff.role || '—') + '</td><td><span class="badge b-present">' + r.present + '</span></td><td><span class="badge b-absent">' + r.absent + '</span></td><td><span class="badge b-late">' + r.late + '</span></td><td><span class="badge b-excused">' + r.excused + '</span></td><td><span class="badge b-empty">' + r.unmarked + '</span></td><td><span class="badge b-mub">' + r.mub + '</span></td><td><span class="badge b-rep">' + r.rep + '</span></td><td><strong>' + (r.rate === null ? '—' : r.rate + '%') + '</strong></td></tr>').join('') +
+'<div class="table-wrap"><table><thead><tr><th>#</th><th>الاسم</th><th>القسم</th><th>حاضر</th><th>غائب</th><th>متأخر</th><th>مجاز</th><th>غير مسجل</th><th>مباحثة</th><th>تقرير</th><th>الالتزام</th><th>حضور سابق</th></tr></thead><tbody>' +
+rows.map((r, i) => '<tr class="clickable-row" data-id="' + r.staff.id + '"><td>' + (i + 1) + '</td><td><strong>' + esc(r.staff.name) + '</strong></td><td>' + esc(r.staff.role || '—') + '</td><td><span class="badge b-present">' + r.present + '</span></td><td><span class="badge b-absent">' + r.absent + '</span></td><td><span class="badge b-late">' + r.late + '</span></td><td><span class="badge b-excused">' + r.excused + '</span></td><td><span class="badge b-empty">' + r.unmarked + '</span></td><td><span class="badge b-mub">' + r.mub + '</span></td><td><span class="badge b-rep">' + r.rep + '</span></td><td><strong>' + (r.rate === null ? '—' : r.rate + '%') + '</strong></td><td>' + (r.staff.prior != null ? r.staff.prior : '—') + '</td></tr>').join('') +
 '</tbody></table></div><p class="helper-text">الالتزام = (حاضر + متأخر) ÷ (حاضر + متأخر + غائب). المجاز وغير المسجل لا يُحتسبان في النسبة. اضغط على أي اسم لعرض تفاصيله.</p></div>';
 }
 $('reportSummaryContainer').addEventListener('click', e => { const tr = e.target.closest('[data-id]'); if (!tr) return; const p = state.staff.find(s => s.id === tr.dataset.id); if (!p) return;
@@ -1317,15 +1320,15 @@ openModal('سجل المحاضرات: ' + p.name, w); });
 reportMonth.addEventListener('change', renderReports); reportRole.addEventListener('change', renderReports);
 $('btnExportCSV').addEventListener('click', () => {
 const month = reportMonth.value || curMonth(); const { rows } = computeMonthlyStats(month, reportRole.value); if (!rows.length) return showToast('لا توجد بيانات');
-const head = ['ت', 'الاسم', 'القسم', 'حاضر', 'غائب', 'متأخر', 'مجاز', 'غير مسجل', 'مباحثة', 'تقرير', 'نسبة الالتزام %'];
-const lines = [head.map(csvCell).join(',')].concat(rows.map((r, i) => [i + 1, csvCell(r.staff.name), csvCell(r.staff.role), r.present, r.absent, r.late, r.excused, r.unmarked, r.mub, r.rep, r.rate === null ? '' : r.rate].join(',')));
+const head = ['ت', 'الاسم', 'القسم', 'حاضر', 'غائب', 'متأخر', 'مجاز', 'غير مسجل', 'مباحثة', 'تقرير', 'نسبة الالتزام %', 'حضور سابق'];
+const lines = [head.map(csvCell).join(',')].concat(rows.map((r, i) => [i + 1, csvCell(r.staff.name), csvCell(r.staff.role), r.present, r.absent, r.late, r.excused, r.unmarked, r.mub, r.rep, r.rate === null ? '' : r.rate, r.staff.prior != null ? r.staff.prior : ''].join(',')));
 downloadBlob('﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8;', 'attendance_report_' + month + '.csv'); showToast('تم تصدير الملف');
 });
 $('btnPrintReport').addEventListener('click', () => {
 const month = reportMonth.value || curMonth(); const { dates, rows } = computeMonthlyStats(month, reportRole.value); if (!rows.length) return showToast('لا توجد بيانات');
 doPrint('<div class="print-header"><div class="print-brand"><img src="' + LOGO + '" alt=""/><div><div class="print-kicker">المجمع العلمي للقرآن الكريم</div><h2>التقرير الشهري — ' + esc(state.schoolName || DEFAULT_NAME) + '</h2></div></div><div class="print-meta">الشهر: ' + esc(monthLabel(month)) + '<br/>أيام المحاضرات: ' + dates.length + '</div></div>' +
-'<table class="print-table"><thead><tr><th>ت</th><th>الاسم</th><th>القسم</th><th>حاضر</th><th>غائب</th><th>متأخر</th><th>مجاز</th><th>غير مسجل</th><th>مباحثة</th><th>تقرير</th><th>الالتزام</th></tr></thead><tbody>' +
-rows.map((r, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(r.staff.name) + '</td><td>' + esc(r.staff.role || '—') + '</td><td>' + r.present + '</td><td>' + r.absent + '</td><td>' + r.late + '</td><td>' + r.excused + '</td><td>' + r.unmarked + '</td><td>' + r.mub + '</td><td>' + r.rep + '</td><td>' + (r.rate === null ? '—' : r.rate + '%') + '</td></tr>').join('') + '</tbody></table>', false);
+'<table class="print-table"><thead><tr><th>ت</th><th>الاسم</th><th>القسم</th><th>حاضر</th><th>غائب</th><th>متأخر</th><th>مجاز</th><th>غير مسجل</th><th>مباحثة</th><th>تقرير</th><th>الالتزام</th><th>حضور سابق</th></tr></thead><tbody>' +
+rows.map((r, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(r.staff.name) + '</td><td>' + esc(r.staff.role || '—') + '</td><td>' + r.present + '</td><td>' + r.absent + '</td><td>' + r.late + '</td><td>' + r.excused + '</td><td>' + r.unmarked + '</td><td>' + r.mub + '</td><td>' + r.rep + '</td><td>' + (r.rate === null ? '—' : r.rate + '%') + '</td><td>' + (r.staff.prior != null ? r.staff.prior : '—') + '</td></tr>').join('') + '</tbody></table>', false);
 });
 $('btnShareReport').addEventListener('click', () => {
 const month = reportMonth.value || curMonth(); const { dates, rows } = computeMonthlyStats(month, reportRole.value); if (!rows.length) return showToast('لا توجد بيانات');
