@@ -376,6 +376,7 @@ body>*:not(#printSheetArea){display:none!important}
 <span>قائمة الكادر (<span id="staffManageCount">0</span>)</span>
 <input type="text" id="staffManageSearch" placeholder="بحث..." style="max-width:210px" autocomplete="off" />
 </div>
+<div class="row" style="margin-bottom:8px"><button type="button" class="btn btn-danger-soft btn-sm" id="btnClearStaff">🗑️ حذف جميع الكادر</button></div>
 <div id="staffManageList"></div>
 </div>
 </section>
@@ -1080,6 +1081,7 @@ return items;
 }
 function addStaffBatch(raw) {
 if (!raw.trim()) return showToast('الملف أو النص فارغ');
+const _snap = JSON.stringify(state.staff);
 let items; try { items = parseStaffText(raw); } catch (e) { return showToast('تعذر قراءة الصيغة'); }
 const seen = new Set(state.staff.map(s => norm(s.name))); let added = 0, dup = 0;
 items.forEach(it => {
@@ -1088,7 +1090,7 @@ if (seen.has(k)) { dup++; return; } seen.add(k);
 state.staff.push({ id: uid(), name: nm, role: String(it.role || '').trim(), phone: String(it.phone || '').trim(), active: true, createdAt: getTodayISO() }); added++;
 });
 if (added) logActivity('استيراد ' + added + ' اسماً'); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage();
-showToast(added ? 'تمت إضافة ' + added + ' اسماً' + (dup ? ' (تجاهل ' + dup + ' مكرراً)' : '') : 'جميع الأسماء مسجلة مسبقاً');
+if (added) showToast('تمت إضافة ' + added + ' اسماً' + (dup ? ' (تجاهل ' + dup + ' مكرراً)' : ''), 'تراجع', () => { state.staff = JSON.parse(_snap); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); }); else showToast('جميع الأسماء مسجلة مسبقاً');
 }
 $('staffFileImportInput').addEventListener('change', async function () { const f = this.files[0]; if (!f) return; addStaffBatch(await readFileText(f)); this.value = ''; });
 $('btnToggleBulkAdd').addEventListener('click', () => $('bulkAddBox').classList.toggle('hidden'));
@@ -1413,11 +1415,14 @@ function prepImage(file) {
     img.src = url;
   });
 }
-function cleanOcrLines(text) {
-  const out = [], seen = new Set();
-  String(text || '').split(/\r?\n/).forEach(l => {
-    let t = l.replace(/[٠-٩0-9۰-۹]+\s*[.)\-–:،]?/g, ' ').replace(/[^؀-ۿa-zA-Z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+let _ocrDropped = 0;
+function cleanOcrLines(items) {
+  const out = [], seen = new Set(); _ocrDropped = 0;
+  items.forEach(it => {
+    let t = String(it.t || '').replace(/[٠-٩0-9۰-۹]+\s*[.)\-–:،]?/g, ' ').replace(/[^\u0600-\u06FFa-zA-Z\s]/g, ' ').replace(/\s+/g, ' ').trim();
     if (t.replace(/\s/g, '').length < 3) return;
+    const w = t.split(' '), single = w.filter(x => x.length < 2).length, avg = t.replace(/\s/g, '').length / w.length;
+    if (it.c < 60 || w.length > 5 || single > 1 || avg < 2.6) { _ocrDropped++; return; }
     const k = norm(t); if (seen.has(k)) return; seen.add(k); out.push(t);
   });
   return out;
@@ -1425,16 +1430,21 @@ function cleanOcrLines(text) {
 async function ocrFile(file, setMsg) {
   setMsg('جارٍ تجهيز الصورة…'); const blob = await prepImage(file);
   setMsg('جارٍ تحميل محرك القراءة (أول مرة فقط، قد يستغرق دقيقة)…'); const T = await loadTesseract();
-  const r = await T.recognize(blob, 'ara', { logger: m => { if (m.status === 'recognizing text') setMsg('جارٍ قراءة الأسماء… ' + Math.round((m.progress || 0) * 100) + '%'); } });
-  return cleanOcrLines(r.data && r.data.text);
+  const worker = await T.createWorker('ara', 1, { langPath: 'https://tessdata.projectnaptha.com/4.0.0_best', logger: m => { if (m.status === 'recognizing text') setMsg('جارٍ قراءة الأسماء… ' + Math.round((m.progress || 0) * 100) + '%'); } });
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+    const r = await worker.recognize(blob); const d = r.data || {};
+    const src = (d.lines && d.lines.length) ? d.lines.map(l => ({ t: l.text, c: l.confidence })) : String(d.text || '').split(/\r?\n/).map(t => ({ t, c: 100 }));
+    return cleanOcrLines(src);
+  } finally { try { await worker.terminate(); } catch (e) {} }
 }
 function ocrModal(title, file, onText) {
   const w = document.createElement('div');
   w.innerHTML = '<div id="ocrMsg" class="helper-text" style="font-weight:700;margin:0 0 8px">…</div><div id="ocrBody"></div>';
   openModal(title, w); const msg = w.querySelector('#ocrMsg'), body = w.querySelector('#ocrBody');
   ocrFile(file, t => { msg.textContent = t; }).then(lines => {
-    if (!lines.length) { msg.textContent = 'لم أتمكن من قراءة أسماء. جرّب صورة أوضح وبإضاءة جيدة وبدون ميلان.'; msg.style.color = 'var(--absent)'; return; }
-    msg.textContent = 'تمت القراءة (' + lines.length + ' سطر). راجع النتيجة وصحّحها قبل الاعتماد.'; onText(lines, body, w);
+    if (!lines.length) { msg.textContent = 'لم أتمكن من قراءة أسماء واضحة' + (_ocrDropped ? ' (تجاهلت ' + _ocrDropped + ' سطراً غير واضح)' : '') + '. صوّر قائمة مطبوعة، مستقيمة، بإضاءة جيدة، وقرّب الكاميرا.'; msg.style.color = 'var(--absent)'; return; }
+    msg.textContent = 'تمت القراءة (' + lines.length + ' اسم' + (_ocrDropped ? '، وتجاهلت ' + _ocrDropped + ' سطراً غير واضح' : '') + '). راجع وصحّح قبل الاعتماد.'; onText(lines, body, w);
   }).catch(e => { msg.style.color = 'var(--absent)'; msg.textContent = (e && e.message === 'offline') ? 'تعذر تحميل محرك القراءة. تأكد من الإنترنت ثم أعد المحاولة.' : 'تعذر قراءة الصورة. جرّب صورة أخرى.'; });
 }
 ['staffCamInput', 'staffGalleryInput'].forEach(id => $(id).addEventListener('change', function () {
@@ -1446,6 +1456,15 @@ function ocrModal(title, file, onText) {
     body.querySelector('#ocrAdd').addEventListener('click', () => { addStaffBatch(body.querySelector('#ocrNames').value); closeModal(); });
   });
 }));
+
+$('btnClearStaff').addEventListener('click', () => {
+  if (!state.staff.length) return showToast('القائمة فارغة');
+  if (!confirm('سيُحذف جميع الكادر (' + state.staff.length + ') وسجلات حضورهم. هل أنت متأكد؟')) return;
+  const snap = JSON.stringify({ s: state.staff, r: state.records, l: state.lectureDays });
+  state.staff = []; state.records = {}; state.lectureDays = {}; logActivity('حذف جميع الكادر');
+  saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance();
+  showToast('تم حذف الكادر', 'تراجع', () => { const o = JSON.parse(snap); state.staff = o.s; state.records = o.r; state.lectureDays = o.l; saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); });
+});
 $('btnStaffCam').addEventListener('click', () => $('staffCamInput').click());
 $('btnStaffGallery').addEventListener('click', () => $('staffGalleryInput').click());
 
