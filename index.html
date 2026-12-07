@@ -333,10 +333,10 @@ body>*:not(#printSheetArea){display:none!important}
 <div class="card">
 <div class="card-title"><span>إضافة الأسماء دفعة واحدة</span></div>
 <div class="upload-box">
-<p class="helper-text" style="margin-top:0;margin-bottom:8px">ارفع ملف أسماء (CSV أو TXT أو JSON) أو الصق القائمة نصياً. يُتجاهل المكرر تلقائياً، ولا يوجد حد أقصى للعدد. لإدخال الحضور السابق اكتب بعد الاسم فاصلة ورقماً، مثل: ابتسام عزيز، 4</p>
+<p class="helper-text" style="margin-top:0;margin-bottom:8px">ارفع أي ملف فيه الأسماء: Word أو Excel أو PDF أو صورة أو نص (CSV/TXT/JSON)، أو الصق القائمة نصياً. يُتجاهل المكرر تلقائياً، ولا يوجد حد أقصى للعدد. لإدخال الحضور السابق اكتب بعد الاسم فاصلة ورقماً، مثل: ابتسام عزيز، 4</p>
 <div class="row">
-<label class="btn btn-primary" for="staffFileImportInput" style="cursor:pointer">رفع ملف الأسماء
-<input type="file" id="staffFileImportInput" accept=".csv,.txt,.json" style="display:none" />
+<label class="btn btn-primary" for="staffFileImportInput" style="cursor:pointer">رفع ملف (Word / Excel / PDF / صورة / نص)
+<input type="file" id="staffFileImportInput" style="display:none" />
 </label>
 <button type="button" class="btn btn-soft" id="btnToggleBulkAdd">لصق قائمة الأسماء</button>
 </div>
@@ -1094,7 +1094,7 @@ const np = { id: uid(), name: nm, role: String(it.role || '').trim(), phone: Str
 if (added || upd) logActivity('استيراد ' + added + ' اسماً' + (upd ? ' وتحديث ' + upd : '')); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage();
 if (added || upd) showToast('تمت إضافة ' + added + ' اسماً' + (upd ? ' وتحديث حضور ' + upd : '') + (dup ? ' (تجاهل ' + dup + ' مكرراً)' : ''), 'تراجع', () => { state.staff = JSON.parse(_snap); saveState(); syncRoleSelects(); updateHeader(); renderStaffManage(); renderAttendance(); showToast('تم التراجع'); }); else showToast('جميع الأسماء مسجلة مسبقاً');
 }
-$('staffFileImportInput').addEventListener('change', async function () { const f = this.files[0]; if (!f) return; addStaffBatch(await readFileText(f)); this.value = ''; });
+$('staffFileImportInput').addEventListener('change', function () { const f = this.files[0]; this.value = ''; if (f) importAnyFile(f); });
 $('btnToggleBulkAdd').addEventListener('click', () => $('bulkAddBox').classList.toggle('hidden'));
 $('btnBulkAddSubmit').addEventListener('click', () => { addStaffBatch($('bulkNamesInput').value); $('bulkNamesInput').value = ''; });
 $('addStaffForm').addEventListener('submit', e => {
@@ -1528,6 +1528,191 @@ $('attCamInput').addEventListener('change', function () {
     });
   });
 });
+
+
+/* ===== استيراد الأسماء من أي ملف (Word / Excel / PDF / صورة / نص ...) ===== */
+const _utf8 = new TextDecoder('utf-8');
+async function zipOpen(buf) {
+  const u = new Uint8Array(buf), dv = new DataView(buf); let e = u.length - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('zip');
+  const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true); const files = {};
+  for (let i = 0; i < n; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    files[_utf8.decode(u.subarray(p + 46, p + 46 + nl))] = { method, csize, off }; p += 46 + nl + xl + cl;
+  }
+  return {
+    names: Object.keys(files),
+    async get(name) {
+      const f = files[name]; if (!f) return null;
+      const nl = dv.getUint16(f.off + 26, true), xl = dv.getUint16(f.off + 28, true), st = f.off + 30 + nl + xl, data = u.subarray(st, st + f.csize);
+      if (f.method === 0) return data;
+      return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    }
+  };
+}
+function xmlDoc(bytes) { return new DOMParser().parseFromString(_utf8.decode(bytes), 'application/xml'); }
+function docxPara(p) { let t = ''; Array.from(p.getElementsByTagName('*')).forEach(n => { const k = n.tagName; if (k === 'w:t') t += n.textContent; else if (k === 'w:tab' || k === 'w:br') t += ' '; }); return t.replace(/\s+/g, ' ').trim(); }
+async function readDocx(z) {
+  const b = await z.get('word/document.xml'); if (!b) throw new Error('bad'); const d = xmlDoc(b), body = d.getElementsByTagName('w:body')[0], lines = [], tables = [];
+  Array.from(body.children).forEach(ch => {
+    if (ch.tagName === 'w:p') { const t = docxPara(ch); if (t) lines.push(t); }
+    else if (ch.tagName === 'w:tbl') { const rows = Array.from(ch.children).filter(r => r.tagName === 'w:tr').map(tr => Array.from(tr.children).filter(c => c.tagName === 'w:tc').map(tc => Array.from(tc.getElementsByTagName('w:p')).map(docxPara).filter(Boolean).join(' '))); if (rows.length) tables.push(rows); }
+  });
+  if (tables.length) return { rows: tables.sort((a, b) => b.length - a.length)[0] };
+  return { lines };
+}
+function colIdx(ref) { const m = /^([A-Z]+)/i.exec(ref || ''); if (!m) return 0; let n = 0; m[1].toUpperCase().split('').forEach(ch => { n = n * 26 + ch.charCodeAt(0) - 64; }); return n - 1; }
+async function readXlsx(z) {
+  const ss = []; const sb = await z.get('xl/sharedStrings.xml');
+  if (sb) Array.from(xmlDoc(sb).getElementsByTagName('si')).forEach(si => ss.push(Array.from(si.getElementsByTagName('t')).map(t => t.textContent).join('')));
+  const names = z.names.filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)); if (!names.length) throw new Error('bad'); let best = [];
+  for (const nm of names) {
+    const d = xmlDoc(await z.get(nm)), rows = [];
+    Array.from(d.getElementsByTagName('row')).forEach(r => {
+      const arr = []; Array.from(r.getElementsByTagName('c')).forEach(c => {
+        const t = c.getAttribute('t'), v = c.getElementsByTagName('v')[0]; let val = '';
+        if (t === 's' && v) val = ss[parseInt(v.textContent, 10)] || ''; else if (t === 'inlineStr') val = Array.from(c.getElementsByTagName('t')).map(x => x.textContent).join(''); else if (v) val = v.textContent;
+        arr[colIdx(c.getAttribute('r'))] = val;
+      });
+      rows.push(Array.from(arr, x => x == null ? '' : x));
+    });
+    if (rows.length > best.length) best = rows;
+  }
+  return { rows: best };
+}
+async function readOdf(z) {
+  const b = await z.get('content.xml'); if (!b) throw new Error('bad'); const d = xmlDoc(b);
+  const trs = Array.from(d.getElementsByTagName('table:table-row'));
+  if (trs.length) return { rows: trs.map(tr => { const row = []; Array.from(tr.children).filter(c => c.tagName === 'table:table-cell' || c.tagName === 'table:covered-table-cell').forEach(c => { const t = Array.from(c.getElementsByTagName('text:p')).map(x => x.textContent).join(' ').trim(); const rp = Math.min(parseInt(c.getAttribute('table:number-columns-repeated') || '1', 10), t ? 1 : 30); for (let i = 0; i < rp; i++) row.push(t); }); return row; }) };
+  return { lines: Array.from(d.querySelectorAll('p,h')).map(x => x.textContent.trim()).filter(Boolean) };
+}
+async function readPptx(z) {
+  const names = z.names.filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => parseInt(a.match(/\d+/)[0]) - parseInt(b.match(/\d+/)[0])), lines = [];
+  for (const nm of names) Array.from(xmlDoc(await z.get(nm)).getElementsByTagName('a:p')).forEach(p => { const t = Array.from(p.getElementsByTagName('a:t')).map(x => x.textContent).join('').trim(); if (t) lines.push(t); });
+  return { lines };
+}
+function rtfText(src) {
+  let s = src.replace(/\\par[d]?\b/g, '\n').replace(/\\line\b/g, '\n').replace(/\\tab\b/g, ' ').replace(/\\u(-?\d+)\??/g, (m, n) => { n = parseInt(n, 10); return String.fromCharCode(n < 0 ? n + 65536 : n); });
+  const dec = new TextDecoder('windows-1256'); s = s.replace(/(\\'[0-9a-fA-F]{2})+/g, m => dec.decode(new Uint8Array(m.split("\\'").filter(Boolean).map(h => parseInt(h, 16)))));
+  return s.replace(/\{\\\*[^{}]*\}/g, '').replace(/\\[a-zA-Z]+-?\d* ?/g, '').replace(/[{}]/g, '').split(/\n/).map(l => l.trim()).filter(Boolean);
+}
+function readHtmlDoc(txt) {
+  const d = new DOMParser().parseFromString(txt, 'text/html'), tbs = Array.from(d.querySelectorAll('table'));
+  if (tbs.length) { const rows = tbs.map(t => Array.from(t.querySelectorAll('tr')).map(tr => Array.from(tr.children).filter(c => /^(TD|TH)$/.test(c.tagName)).map(c => c.textContent.replace(/\s+/g, ' ').trim()))).sort((a, b) => b.length - a.length)[0]; if (rows.length) return { rows }; }
+  return { lines: (d.body ? d.body.innerText || d.body.textContent : '').split(/\n/).map(l => l.trim()).filter(Boolean) };
+}
+function readOldDoc(bytes) {
+  const a = new TextDecoder('utf-16le').decode(bytes.subarray(0, bytes.length - (bytes.length % 2))), b = new TextDecoder('windows-1256').decode(bytes), re = /[؀-ۿ][؀-ۿ ]{3,}/g;
+  const ma = a.match(re) || [], mb = b.match(re) || []; const good = x => { x = x.trim(); if (x.length < 4) return false; const cnt = {}; for (const ch of x.replace(/ /g, '')) cnt[ch] = (cnt[ch] || 0) + 1; const v = Object.values(cnt); return Object.keys(cnt).length >= 3 && Math.max.apply(null, v) <= x.replace(/ /g, '').length * 0.5 && /[\u0621-\u064A]/.test(x); };
+  const fa = ma.filter(good), fb = mb.filter(good); const m = fa.join('').length >= fb.join('').length ? fa : fb; return { lines: m.map(x => x.trim()), approx: true };
+}
+let _pdfP = null;
+function loadPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib); if (_pdfP) return _pdfP;
+  _pdfP = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js'; sc.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'; res(window.pdfjsLib); }; sc.onerror = () => { _pdfP = null; rej(new Error('offline')); }; document.head.appendChild(sc); });
+  return _pdfP;
+}
+async function ocrBlobs(blobs, setMsg) {
+  const T = await loadTesseract(); let i = 0;
+  const worker = await T.createWorker('ara', 1, { langPath: 'https://tessdata.projectnaptha.com/4.0.0_best', logger: m => { if (m.status === 'recognizing text') setMsg('قراءة صفحة ' + (i + 1) + ' من ' + blobs.length + '… ' + Math.round((m.progress || 0) * 100) + '%'); } });
+  const all = [];
+  try { await worker.setParameters({ tessedit_pageseg_mode: '4', preserve_interword_spaces: '1' }); for (i = 0; i < blobs.length; i++) { const d = (await worker.recognize(blobs[i])).data || {}; (d.lines && d.lines.length ? d.lines.map(l => ({ t: l.text, c: l.confidence })) : String(d.text || '').split(/\n/).map(t => ({ t, c: 100 }))).forEach(x => all.push(x)); } }
+  finally { try { await worker.terminate(); } catch (e) {} }
+  return cleanOcrLines(all);
+}
+async function readPdf(file, setMsg) {
+  setMsg('جارٍ تحميل قارئ PDF…'); const lib = await loadPdfJs(); const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise; const rows = []; let chars = 0;
+  for (let n = 1; n <= doc.numPages; n++) {
+    setMsg('قراءة الصفحة ' + n + ' من ' + doc.numPages + '…'); const pg = await doc.getPage(n), tc = await pg.getTextContent();
+    const pageRows = []; const items = tc.items.map(i => ({ s: i.str.normalize('NFKC'), x: i.transform[4], y: i.transform[5], w: i.width || 0 })).filter(i => i.s.trim());
+    items.sort((a, b) => b.y - a.y); const lines = [];
+    items.forEach(it => { const L = lines[lines.length - 1]; if (L && Math.abs(L.y - it.y) <= 4) L.it.push(it); else lines.push({ y: it.y, it: [it] }); });
+    lines.forEach(L => {
+      const ar = (L.it.map(i => i.s).join('').match(/[؀-ۿ]/g) || []).length > L.it.length * 0.5 || (L.it.map(i => i.s).join('').match(/[؀-ۿ]/g) || []).length > 3;
+      L.it.sort((a, b) => ar ? b.x - a.x : a.x - b.x); const cells = []; let cur = '', prev = null, cx = [];
+      L.it.forEach(i => { if (prev) { const gap = ar ? prev.x - (i.x + i.w) : i.x - (prev.x + prev.w); if (gap > 14) { cells.push({ t: cur.trim(), x: cx.reduce((a, b) => a + b, 0) / cx.length }); cur = ''; cx = []; } else cur += ' '; } cur += i.s; cx.push(i.x + i.w / 2); prev = i; });
+      cells.push({ t: cur.trim(), x: cx.reduce((a, b) => a + b, 0) / cx.length });
+      const c2 = cells.map(c => ({ t: c.t.replace(/\s+/g, ' '), x: c.x })).filter(c => c.t); if (c2.length) { pageRows.push({ ar, c: c2 }); chars += c2.map(c => c.t).join('').length; }
+    });
+    /* align cells into column slots by x-position (1D clustering) */
+    const xs = pageRows.reduce((a, r) => a.concat(r.c.map(c => c.x)), []).sort((p, q) => p - q), slots = [];
+    xs.forEach(x => { const L = slots[slots.length - 1]; if (L && x - L.max < 22) { L.max = x; L.sum += x; L.n++; } else slots.push({ max: x, sum: x, n: 1 }); });
+    const centers = slots.map(s => s.sum / s.n), rtl = pageRows.filter(r => r.ar).length >= pageRows.length / 2; if (rtl) centers.reverse();
+    pageRows.forEach(r => { const row = centers.map(() => ''); r.c.forEach(c => { let bi = 0, bd = 1e9; centers.forEach((m, k) => { const d = Math.abs(m - c.x); if (d < bd) { bd = d; bi = k; } }); row[bi] = row[bi] ? row[bi] + ' ' + c.t : c.t; }); rows.push(row); });
+  }
+  if (chars >= 30) return { rows };
+  setMsg('الملف صور ممسوحة، سأقرأه بالتعرّف الضوئي… (قد يستغرق دقيقة)'); const blobs = [];
+  for (let n = 1; n <= Math.min(doc.numPages, 20); n++) { const pg = await doc.getPage(n), vp = pg.getViewport({ scale: 2.2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; blobs.push(await new Promise(r => c.toBlob(r, 'image/png'))); }
+  return { lines: await ocrBlobs(blobs, setMsg), ocr: true };
+}
+async function extractFile(file, ext, setMsg) {
+  const buf = await file.arrayBuffer(), u = new Uint8Array(buf), h4 = Array.from(u.subarray(0, 4));
+  if (h4[0] === 0x25 && h4[1] === 0x50 && h4[2] === 0x44 && h4[3] === 0x46) return readPdf(file, setMsg);
+  if (h4[0] === 0x50 && h4[1] === 0x4b) {
+    const z = await zipOpen(buf);
+    if (z.names.includes('word/document.xml')) return readDocx(z);
+    if (z.names.includes('xl/workbook.xml')) return readXlsx(z);
+    if (z.names.some(n => /^ppt\/slides\//.test(n))) return readPptx(z);
+    if (z.names.includes('content.xml')) return readOdf(z);
+    throw new Error('unsupported');
+  }
+  if (h4[0] === 0xD0 && h4[1] === 0xCF && h4[2] === 0x11 && h4[3] === 0xE0) { if (/^(xls|xlt)$/.test(ext)) throw new Error('oldxls'); return readOldDoc(u); }
+  const txt = _utf8.decode(u);
+  if (/^\s*\{\\rtf/.test(txt)) return { lines: rtfText(txt) };
+  if (/^\s*<(!doctype|html|table|\?xml|meta)/i.test(txt) || /^(html?|xls|xml|mht)$/.test(ext)) return readHtmlDoc(txt);
+  const bad = (txt.slice(0, 2000).match(/[\u0000-\u0008\u000E-\u001F]/g) || []).length; if (bad > 20) throw new Error('unsupported');
+  return { lines: txt.split(/\r?\n/).map(l => l.trim()).filter(Boolean) };
+}
+const HDR_WORDS = /^(الاسم|اسم|الأسم|ت|ر|رقم|الرقم|#|name|no|م|ملاحظات|المجموع|الحضور)$/i;
+function looksName(c) { c = String(c || '').replace(/[ً-ٰٟ]/g, '').replace(/^[\d٠-٩۰-۹]+\s*[.)\-–:]\s*/, '').trim(); return /^[؀-ۿa-zA-Z\s.'-]+$/.test(c) && c.replace(/\s/g, '').length >= 3 && c.split(/\s+/).length <= 6 && !HDR_WORDS.test(c); }
+function firstNum(c) { const m = normPin(String(c || '')).match(/\d+/); return m ? parseInt(m[0], 10) : null; }
+function importModalMsg(title) {
+  const w = document.createElement('div'); w.innerHTML = '<div id="impMsg" class="helper-text" style="font-weight:700">…</div><div id="impBody"></div>'; openModal(title, w);
+  return { msg: w.querySelector('#impMsg'), body: w.querySelector('#impBody'), set(t, bad) { this.msg.textContent = t; this.msg.style.color = bad ? 'var(--absent)' : ''; } };
+}
+function showTableMap(rows0, M, note) {
+  const rows = rows0.map(r => r.map(c => String(c == null ? '' : c).replace(/\s+/g, ' ').trim())).filter(r => r.some(Boolean)); const cols = Math.max(0, ...rows.map(r => r.length));
+  if (!rows.length || !cols) return M.set('الملف لا يحتوي بيانات.', true);
+  const score = Array.from({ length: cols }, (_, c) => rows.filter(r => looksName(r[c])).length); let nameC = score.indexOf(Math.max(...score)); if (score[nameC] === 0) return M.set('لم أجد أسماء واضحة في الملف.', true);
+  let priorC = -1; for (let c = 0; c < cols; c++) { if (c !== nameC && rows.slice(0, 3).some(r => /حضور|الحضور|المجموع|مجموع|attendance|total/i.test(r[c] || ''))) { priorC = c; break; } }
+  const sample = c => rows.filter(r => r[c]).slice(0, 2).map(r => r[c].slice(0, 14)).join(' / ');
+  const opts = (sel, none) => (none ? '<option value="-1">— بدون —</option>' : '') + Array.from({ length: cols }, (_, c) => '<option value="' + c + '"' + (c === sel ? ' selected' : '') + '>عمود ' + (c + 1) + ': ' + esc(sample(c)) + '</option>').join('');
+  M.set('تمت قراءة ' + rows.length + ' صفاً.' + (note ? ' ' + note : '') + ' اختر العمود المناسب ثم راجع المعاينة.');
+  M.body.innerHTML = '<label class="field-label" for="mpN">عمود الاسم</label><select id="mpN" style="margin-bottom:8px">' + opts(nameC, false) + '</select><label class="field-label" for="mpP">عمود الحضور السابق (اختياري — الرقم الإجمالي فقط)</label><select id="mpP" style="margin-bottom:8px">' + opts(priorC, true) + '</select><div id="mpPrev" class="table-wrap" style="max-height:34vh;overflow:auto"></div><div class="row" style="margin-top:10px;justify-content:flex-end"><button type="button" class="btn btn-outline" id="mpCx">إلغاء</button><button type="button" class="btn btn-primary" id="mpOk">إضافة</button></div>';
+  const build = () => { const nc = +M.body.querySelector('#mpN').value, pc = +M.body.querySelector('#mpP').value, out = []; rows.forEach(r => { if (!looksName(r[nc])) return; const nm = r[nc].replace(/^[\d٠-٩۰-۹]+\s*[.)\-–:]\s*/, '').replace(/[،,;|\t]/g, ' ').replace(/\s+/g, ' ').trim(); const pr = pc >= 0 ? firstNum(r[pc]) : null; out.push({ nm, pr }); }); return out; };
+  const draw = () => { const o = build(); M.body.querySelector('#mpPrev').innerHTML = '<table><thead><tr><th>#</th><th>الاسم</th><th>حضور سابق</th></tr></thead><tbody>' + o.slice(0, 8).map((x, i) => '<tr><td>' + (i + 1) + '</td><td>' + esc(x.nm) + '</td><td>' + (x.pr != null ? x.pr : '—') + '</td></tr>').join('') + '</tbody></table><p class="helper-text">سيُضاف ' + o.length + ' اسماً.</p>'; M.body.querySelector('#mpOk').disabled = !o.length; };
+  M.body.querySelector('#mpN').addEventListener('change', draw); M.body.querySelector('#mpP').addEventListener('change', draw); draw();
+  M.body.querySelector('#mpCx').addEventListener('click', closeModal);
+  M.body.querySelector('#mpOk').addEventListener('click', () => { const o = build(); closeModal(); addStaffBatch(o.map(x => x.nm + (x.pr != null ? '، ' + x.pr : '')).join('\n')); });
+}
+function showLinesReview(lines, M, note) {
+  const out = []; const seen = new Set(); lines.forEach(l => { const t = String(l).replace(/^[\d٠-٩۰-۹]+\s*[.)\-–:]\s*/, '').replace(/\s+/g, ' ').trim(); if (t.length < 3 || seen.has(norm(t))) return; seen.add(norm(t)); out.push(t); });
+  if (!out.length) return M.set('لم أجد أسماء في الملف.', true);
+  M.set('تمت القراءة (' + out.length + ' سطر).' + (note ? ' ' + note : '') + ' راجع وصحّح قبل الإضافة. لإضافة الحضور السابق اكتب بعد الاسم: ، رقم');
+  M.body.innerHTML = '<textarea id="impTa" style="min-height:240px"></textarea><div class="row" style="margin-top:8px;justify-content:flex-end"><button type="button" class="btn btn-outline" id="impCx">إلغاء</button><button type="button" class="btn btn-primary" id="impOk">إضافة الأسماء</button></div>';
+  M.body.querySelector('#impTa').value = out.join('\n'); M.body.querySelector('#impCx').addEventListener('click', closeModal);
+  M.body.querySelector('#impOk').addEventListener('click', () => { const v = M.body.querySelector('#impTa').value; closeModal(); addStaffBatch(v); });
+}
+function staffOcrOnText(lines, body) {
+  body.innerHTML = '<label class="field-label" for="ocrNames">كل اسم في سطر (احذف أو عدّل ما تريد)</label><textarea id="ocrNames" style="min-height:220px"></textarea><div class="row" style="margin-top:8px;justify-content:flex-end"><button type="button" class="btn btn-outline" id="ocrCancel">إلغاء</button><button type="button" class="btn btn-primary" id="ocrAdd">إضافة الأسماء</button></div>';
+  body.querySelector('#ocrNames').value = lines.join('\n'); body.querySelector('#ocrCancel').addEventListener('click', closeModal);
+  body.querySelector('#ocrAdd').addEventListener('click', () => { addStaffBatch(body.querySelector('#ocrNames').value); closeModal(); });
+}
+async function importAnyFile(file) {
+  const nm = (file.name || '').toLowerCase(), ext = (nm.match(/\.([a-z0-9]+)$/) || [])[1] || '', type = file.type || '';
+  if (type.startsWith('image/') || /^(jpe?g|png|webp|bmp|gif|heic|heif)$/.test(ext)) return ocrModal('الأسماء من الصورة', file, staffOcrOnText);
+  if (/^(txt|csv|tsv|json|md|text|log)$/.test(ext) || (type.startsWith('text/') && !/html|rtf|xml/.test(type))) return addStaffBatch(await readFileText(file));
+  const M = importModalMsg('قراءة الملف'); M.set('جارٍ قراءة الملف…');
+  try {
+    const r = await extractFile(file, ext, t => M.set(t));
+    if (r.rows && Math.max(0, ...r.rows.map(x => x.length)) >= 2) showTableMap(r.rows, M, r.approx ? 'قراءة تقريبية.' : '');
+    else showLinesReview(r.rows ? r.rows.map(x => x.join(' ')) : r.lines, M, r.approx ? 'قراءة تقريبية لملف Word قديم، يفضّل حفظه بصيغة docx.' : (r.ocr ? 'قُرئ بالتعرف الضوئي وقد تكون فيه أخطاء.' : ''));
+  } catch (e) {
+    const m = e && e.message; M.set(m === 'offline' ? 'تعذر تحميل أداة القراءة. تأكد من الإنترنت ثم أعد المحاولة.' : m === 'oldxls' ? 'هذا ملف Excel قديم (xls). افتحه واحفظه بصيغة xlsx أو CSV ثم ارفعه.' : 'تعذر قراءة هذا النوع من الملفات. جرّب حفظه بصيغة docx أو xlsx أو pdf، أو صوّره وارفع الصورة.', true);
+  }
+}
 
 /* reminders */
 function reminderCfg() { return Object.assign({ on: false, time: '08:00', last: '' }, state.settings.reminder || {}); }
